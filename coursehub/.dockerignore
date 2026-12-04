@@ -1,0 +1,10 @@
+.gradle/
+build/
+out/
+.idea/
+*.iml
+*.log
+.env
+.env.*
+src/main/resources/application-dev.yml
+

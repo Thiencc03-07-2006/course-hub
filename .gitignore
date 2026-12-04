@@ -1,0 +1,28 @@
+# Environment & secrets (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Node / Frontend
+node_modules/
+coursehub-frontend/dist/
+coursehub-frontend/dist-ssr/
+*.local
+
+# Java / Gradle / Backend
+.gradle/
+coursehub/.gradle/
+coursehub/build/
+coursehub/out/
+*.log
+hs_err_pid*
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
