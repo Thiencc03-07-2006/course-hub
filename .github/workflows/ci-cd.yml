@@ -82,9 +82,14 @@ jobs:
     name: Deploy Frontend to Vercel
     needs: [frontend-ci]
     runs-on: ubuntu-latest
-    if: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && env.HAS_VERCEL_TOKEN == 'true' }}
+    if: >-
+      ${{
+        ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+         (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+        secrets.VERCEL_TOKEN != ''
+      }}
     env:
-      HAS_VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN != '' }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
     defaults:
@@ -100,31 +105,31 @@ jobs:
       - name: Pull Vercel environment
         run: |
           if [ "${{ github.ref }}" == "refs/heads/main" ] && [ "${{ github.event_name }}" == "push" ]; then
-            vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+            vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
           else
-            vercel pull --yes --environment=preview --token=${{ secrets.VERCEL_TOKEN }}
+            vercel pull --yes --environment=preview --token="$VERCEL_TOKEN"
           fi
 
       - name: Build & Deploy Vercel
         run: |
           if [ "${{ github.ref }}" == "refs/heads/main" ] && [ "${{ github.event_name }}" == "push" ]; then
-            vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
-            vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}
+            vercel build --prod --token="$VERCEL_TOKEN"
+            vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
           else
-            vercel build --token=${{ secrets.VERCEL_TOKEN }}
-            vercel deploy --prebuilt --token=${{ secrets.VERCEL_TOKEN }}
+            vercel build --token="$VERCEL_TOKEN"
+            vercel deploy --prebuilt --token="$VERCEL_TOKEN"
           fi
 
   deploy-backend:
     name: Trigger Cloud Backend Deploy & Health Check
     needs: [backend-ci]
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && env.HAS_DEPLOY_HOOK == 'true' }}
-    env:
-      HAS_DEPLOY_HOOK: ${{ secrets.BACKEND_DEPLOY_WEBHOOK != '' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.BACKEND_DEPLOY_WEBHOOK != '' }}
     steps:
       - name: Trigger cloud deploy webhook
-        run: curl -fsS -X POST "${{ secrets.BACKEND_DEPLOY_WEBHOOK }}"
+        env:
+          BACKEND_DEPLOY_WEBHOOK: ${{ secrets.BACKEND_DEPLOY_WEBHOOK }}
+        run: curl -fsS -X POST "$BACKEND_DEPLOY_WEBHOOK"
 
       - name: Verify production health endpoint
         if: ${{ vars.BACKEND_HEALTH_URL != '' }}
