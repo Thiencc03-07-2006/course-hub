@@ -1,22 +1,23 @@
-name: CourseHub CI/CD Pipeline
+name: CourseHub CI/CD
 
 on:
   push:
     branches:
       - main
-      - develop
   pull_request:
     branches:
       - main
-      - develop
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   frontend-ci:
-    name: Frontend Lint & Production Build
+    name: Frontend CI
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -35,18 +36,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run linter (oxlint)
+      - name: Run linter
         run: npm run lint
 
-      - name: TypeScript check & Vite build
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production bundle
         env:
-          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://api.example.com/api/v1' }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || '/api/v1' }}
           VITE_ENABLE_MOCK_OAUTH2: "false"
           VITE_ENABLE_MOCK_PAYMENT: "false"
         run: npm run build
 
   backend-ci:
-    name: Backend Test & Package
+    name: Backend CI
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -65,10 +69,10 @@ jobs:
       - name: Grant execute permission to gradlew
         run: chmod +x gradlew
 
-      - name: Run unit and integration tests
+      - name: Run tests
         run: ./gradlew test --no-daemon
 
-      - name: Build Spring Boot executable JAR
+      - name: Build executable JAR
         run: ./gradlew bootJar --no-daemon -x test
 
       - name: Upload test report on failure
@@ -79,73 +83,100 @@ jobs:
           path: coursehub/build/reports/tests/test
 
   deploy-frontend:
-    name: Deploy Frontend to Vercel
+    name: Deploy Frontend (Vercel)
     needs: [frontend-ci]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    env:
-      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
     defaults:
       run:
         working-directory: coursehub-frontend
     steps:
-      - name: Skip deployment if Vercel token is not configured
-        if: ${{ secrets.VERCEL_TOKEN == '' }}
-        working-directory: .
-        run: echo "VERCEL_TOKEN is not configured; skipping Vercel production deployment."
+      - name: Check Vercel deployment configuration
+        id: check-config
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          if [ -n "$VERCEL_TOKEN" ] && [ -n "$VERCEL_ORG_ID" ] && [ -n "$VERCEL_PROJECT_ID" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Vercel deployment: missing VERCEL_TOKEN, VERCEL_ORG_ID, or VERCEL_PROJECT_ID."
+          fi
 
       - name: Checkout repository
-        if: ${{ secrets.VERCEL_TOKEN != '' }}
+        if: steps.check-config.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 20
+        if: steps.check-config.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: coursehub-frontend/package-lock.json
+
       - name: Install Vercel CLI
-        if: ${{ secrets.VERCEL_TOKEN != '' }}
+        if: steps.check-config.outputs.enabled == 'true'
         run: npm install --global vercel@latest
 
-      - name: Pull Vercel environment
-        if: ${{ secrets.VERCEL_TOKEN != '' }}
+      - name: Pull, build, and deploy to Vercel
+        if: steps.check-config.outputs.enabled == 'true'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
-
-      - name: Build & Deploy Vercel
-        if: ${{ secrets.VERCEL_TOKEN != '' }}
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
         run: |
+          vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
           vercel build --prod --token="$VERCEL_TOKEN"
           vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
 
   deploy-backend:
-    name: Trigger Cloud Backend Deploy & Health Check
+    name: Deploy Backend (Webhook)
     needs: [backend-ci]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
-      - name: Skip deployment if webhook is not configured
-        if: ${{ secrets.BACKEND_DEPLOY_WEBHOOK == '' }}
-        run: echo "BACKEND_DEPLOY_WEBHOOK is not configured; skipping backend deployment."
-
-      - name: Trigger cloud deploy webhook
-        if: ${{ secrets.BACKEND_DEPLOY_WEBHOOK != '' }}
+      - name: Check backend deployment configuration
+        id: check-config
         env:
           BACKEND_DEPLOY_WEBHOOK: ${{ secrets.BACKEND_DEPLOY_WEBHOOK }}
-        run: curl -fsS -X POST "$BACKEND_DEPLOY_WEBHOOK"
+          BACKEND_HEALTH_URL: ${{ vars.BACKEND_HEALTH_URL }}
+        run: |
+          if echo "$BACKEND_DEPLOY_WEBHOOK" | grep -qE '^https?://[^[:space:]]+$'; then
+            echo "deploy_enabled=true" >> "$GITHUB_OUTPUT"
+            if echo "$BACKEND_HEALTH_URL" | grep -qE '^https?://[^[:space:]]+$'; then
+              echo "health_enabled=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "health_enabled=false" >> "$GITHUB_OUTPUT"
+              echo "Skipping backend health check: BACKEND_HEALTH_URL is missing or invalid."
+            fi
+          else
+            echo "deploy_enabled=false" >> "$GITHUB_OUTPUT"
+            echo "health_enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping backend deployment: BACKEND_DEPLOY_WEBHOOK is missing or invalid."
+          fi
 
-      - name: Verify production health endpoint
-        if: ${{ secrets.BACKEND_DEPLOY_WEBHOOK != '' && vars.BACKEND_HEALTH_URL != '' }}
+      - name: Trigger backend deploy webhook
+        if: steps.check-config.outputs.deploy_enabled == 'true'
+        env:
+          BACKEND_DEPLOY_WEBHOOK: ${{ secrets.BACKEND_DEPLOY_WEBHOOK }}
+        run: curl -fsS --max-time 30 -X POST "$BACKEND_DEPLOY_WEBHOOK" -o /dev/null
+
+      - name: Verify backend health
+        if: steps.check-config.outputs.health_enabled == 'true'
         env:
           BACKEND_HEALTH_URL: ${{ vars.BACKEND_HEALTH_URL }}
         run: |
           for i in $(seq 1 18); do
-            if curl -fsS "$BACKEND_HEALTH_URL"; then
-              echo "Backend healthy!"
+            RESPONSE=$(curl -fsS --max-time 10 "$BACKEND_HEALTH_URL" 2>/dev/null || true)
+            if echo "$RESPONSE" | grep -qE '"status"[[:space:]]*:[[:space:]]*"UP"'; then
+              echo "Backend health check passed."
               exit 0
             fi
             echo "Waiting for backend rollout ($i/18)..."
             sleep 10
           done
-          echo "Backend health check failed after rollout — trigger rollback in cloud provider."
+          echo "Backend health check failed after 18 attempts."
           exit 1
-
